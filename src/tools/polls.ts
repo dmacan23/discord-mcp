@@ -1,7 +1,7 @@
 import { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { getGuild } from '../discord-client.js';
 import { smartFindChannel } from './utils.js';
-import { TextChannel } from 'discord.js';
+import { TextChannel, PollAnswer } from 'discord.js';
 
 /**
  * Poll management tools
@@ -45,7 +45,7 @@ export const pollTools: Tool[] = [
   },
   {
     name: 'get_poll_results',
-    description: 'Get the current results of a poll in a Discord channel, including vote counts per option and whether the poll has ended.',
+    description: 'Get the current results of a poll in a Discord channel, including vote counts and voters (id, username, display name) per option, and whether the poll has ended.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -63,7 +63,7 @@ export const pollTools: Tool[] = [
   },
   {
     name: 'end_poll',
-    description: 'End a poll early before its scheduled duration expires.',
+    description: 'End a poll early before its scheduled duration expires. Returns vote counts and voters (id, username, display name) per option.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -154,6 +154,18 @@ async function sendPoll(args: Record<string, unknown>): Promise<string> {
   }, null, 2);
 }
 
+// Discord returns at most 100 voters per request, so page through with `after`.
+async function fetchAllVoters(answer: Pick<PollAnswer, 'voters'>) {
+  const voters: { id: string; username: string; displayName: string }[] = [];
+  let after: string | undefined;
+  for (;;) {
+    const page = await answer.voters.fetch({ limit: 100, after });
+    voters.push(...page.map(u => ({ id: u.id, username: u.username, displayName: u.displayName })));
+    if (page.size < 100) return voters;
+    after = page.lastKey();
+  }
+}
+
 async function getPollResults(args: Record<string, unknown>): Promise<string> {
   const channelQuery = args['channel'] as string;
   const messageId = args['messageId'] as string;
@@ -186,10 +198,11 @@ async function getPollResults(args: Record<string, unknown>): Promise<string> {
 
   const poll = message.poll;
 
-  const answers = poll.answers.map(answer => ({
+  const answers = await Promise.all(poll.answers.map(async answer => ({
     text: answer.text,
     voteCount: answer.voteCount,
-  }));
+    voters: await fetchAllVoters(answer),
+  })));
 
   const totalVotes = answers.reduce((sum, a) => sum + a.voteCount, 0);
 
@@ -247,10 +260,11 @@ async function endPoll(args: Record<string, unknown>): Promise<string> {
 
   const endedMessage = await message.poll.end();
 
-  const answers = endedMessage.poll!.answers.map(answer => ({
+  const answers = await Promise.all(endedMessage.poll!.answers.map(async answer => ({
     text: answer.text,
     voteCount: answer.voteCount,
-  }));
+    voters: await fetchAllVoters(answer),
+  })));
 
   const totalVotes = answers.reduce((sum, a) => sum + a.voteCount, 0);
 
